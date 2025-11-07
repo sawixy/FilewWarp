@@ -1,136 +1,97 @@
 package main
 
 import (
-	"log"
+	"bufio"
+	"filewarp/warp"
+	"fmt"
 	"net"
 	"os"
-	"strconv"
 	"strings"
 )
 
-const ADDR = ":4781"
-const BUFFSIZE = 2048
+const ADDR = ":52781"
 
 func main() {
-	args := os.Args[1:]
-	if len(args) < 1 {
-		log.Fatal("Too few arguments")
-	}
+	fmt.Println("Welcome to FileWarp console")
 
-	if args[0] == "recv" {
-		listener, err := net.Listen("tcp", ADDR)
+	go sharer()
+	
+	reader := bufio.NewReader(os.Stdin)
+	for {
+		fmt.Print("> ")
+		buf, err := reader.ReadString('\n')
 		if err != nil {
-			log.Fatal("Failed to listen")
+			panic(err)
 		}
-		defer listener.Close()
 
+		tokens := strings.Split(buf, " ")
+		cmd := tokens[0]
+		args := tokens[1:]
+
+		switch cmd {
+		case "create":
+			if len(args) < 2 {
+				if len(args) < 1{
+					fmt.Println("No file name provided")
+					continue
+				}
+				fmt.Println("No peer address provided")
+				continue
+			}
+			warp, err := warp.NewWarp(args[0], args[1])
+
+			if err != nil {
+				fmt.Println(err)
+				continue
+			}
+
+			err = warp.LoadToFile(args[0] + ".warp")
+			if err != nil {
+				fmt.Println("Failed: ", err)	
+			} else {
+				fmt.Println("Warp file created successfully")
+			}
+		case "download":
+			if len(args) == 0{
+				fmt.Println("No warp file provided")
+			}
+			warp, err := warp.LoadWarp(args[0])
+			if err != nil {
+				fmt.Println("Failed to read file", warp.Filename, "error:", err)
+				continue
+			}
+
+			err = warp.Download()
+			if err != nil {
+				fmt.Println("Failed to download")
+				continue
+			}
+		default:
+			fmt.Println("Unknown command")
+		}
+	}
+}
+
+func sharer(){
+	listener, err := net.Listen("tcp", ADDR)
+	if err != nil {
+		fmt.Println("Failed to start listener")
+		return
+	}
+	defer listener.Close()
+	for {
 		peer, err := listener.Accept()
 		if err != nil {
-			log.Fatal("Failed to accept")
+			fmt.Println("Failed to accept")
+			continue
 		}
-		defer peer.Close()
+		request := make([]byte, 2048)
+		peer.Read(request)
 
-		buf := make([]byte, BUFFSIZE)
-
-		// Read the header (filename and size)
-		n, err := peer.Read(buf)
-		if err != nil {
-			log.Fatal("Failed to read header")
-		}
-
-		// Parse header
-		header := string(buf[:n])
-		tokens := strings.Split(header, "\r\n")
-		
-		if len(tokens) < 2 {
-			log.Fatal("Invalid request")
-		}
-		
-		name := tokens[0]
-		size, err := strconv.Atoi(tokens[1])
-		if err != nil {
-			log.Fatal("Invalid file size")
-		}
-
-		// File buffer
-		fileData := make([]byte, 0, size)
-		
-		// If there's already some file data in the header
-		if len(tokens) >= 3 && tokens[2] != "" {
-			fileData = append(fileData, []byte(tokens[2])...)
-		}
-
-		// Receive remaining file data
-		for len(fileData) < size {
-			n, err := peer.Read(buf)
-			if err != nil {
-				log.Fatal("Failed to read file data")
-			}
-			fileData = append(fileData, buf[:n]...)
-		}
-
-		// Write to file
-		outputFile, err := os.Create(name)
-		if err != nil {
-			log.Fatal("Failed to create file")
-		}
-		defer outputFile.Close()
-
-		_, err = outputFile.Write(fileData)
-		if err != nil {
-			log.Fatal("Failed to write file")
-		}
-
-		log.Println("File received successfully")
-
-	} else if args[0] == "send" {
-		if len(args) < 3 {
-			log.Fatal("Usage: send <address> <filename>")
-		}
-		
-		peer, err := net.Dial("tcp", args[1] + ADDR)
-		if err != nil {
-			log.Fatal("Failed to connect")
-		}
-		defer peer.Close()
-
-		// Open file
-		file, err := os.Open(args[2])
-		if err != nil {
-			log.Fatal("Failed to open file")
-		}
-		defer file.Close()
-
-		// Get file size
-		fi, err := file.Stat()
-		if err != nil {
-			log.Fatal("Failed to get file info")
-		}
-
-		filesize := fi.Size()
-	
-		// Read file content
-		fileContent := make([]byte, filesize)
-		_, err = file.Read(fileContent)
-		if err != nil {
-			log.Fatal("Failed to read file")
-		}
-
-		// Send header (filename and size)
-		header := args[2] + "\r\n" + strconv.FormatInt(filesize, 10) + "\r\n"
-		_, err = peer.Write([]byte(header))
-		if err != nil {
-			log.Fatal("Failed to send header")
-		}
-
-		// Send file content
-		_, err = peer.Write(fileContent)
-		if err != nil {
-			log.Fatal("Failed to send file")
-		}
-
-		log.Println("File sent successfully")
-	} else {
-		log.Fatal("Unknown mode. Use 'recv' or 'send'")
+		warp, err := warp.ParseWarp(string(request))
+		file, err := os.Open(warp.Filename)
+		buf := make([]byte, warp.Filesize)
+		file.Read(buf)
+		peer.Write([]byte(warp.Format() + string(buf)))
 	}
 }
