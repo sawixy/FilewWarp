@@ -12,10 +12,14 @@ import (
 const ADDR = ":52781"
 
 func main() {
+	go sharer()
 	fmt.Println("Welcome to FileWarp console")
 
-	go sharer()
-	
+	w, _ := warp.LoadWarp("file.warp")
+	fmt.Println("filename:", w.Filename)
+	fmt.Println("filesize:", w.Filesize)
+	fmt.Println("peer:", w.Peer)
+
 	reader := bufio.NewReader(os.Stdin)
 	for {
 		fmt.Print("> ")
@@ -31,41 +35,55 @@ func main() {
 		switch cmd {
 		case "create":
 			if len(args) < 2 {
-				if len(args) < 1{
+				if len(args) < 1 {
 					fmt.Println("No file name provided")
 					continue
 				}
 				fmt.Println("No peer address provided")
 				continue
 			}
-			warp, err := warp.NewWarp(args[0], args[1])
-
-			if err != nil {
-				fmt.Println(err)
+			
+			filename := strings.TrimSpace(args[0])
+			peerAddr := strings.TrimSpace(args[1])
+			
+			if _, err := os.Stat(filename); os.IsNotExist(err) {
+				fmt.Println("File does not exist:", filename)
 				continue
 			}
-
-			err = warp.LoadToFile(args[0] + ".warp")
+			
+			warp, err := warp.NewWarp(filename, peerAddr)
 			if err != nil {
-				fmt.Println("Failed: ", err)	
+				fmt.Println("Failed to create warp:", err)
+				continue
+			}
+			
+			warpFilename := filename + ".warp"
+			err = warp.LoadToFile(warpFilename)
+			if err != nil {
+				fmt.Println("Failed to save warp file:", err)    
 			} else {
-				fmt.Println("Warp file created successfully")
+				fmt.Println("Warp file created successfully:", warpFilename)
 			}
 		case "download":
-			if len(args) == 0{
+			if len(args) == 0 {
 				fmt.Println("No warp file provided")
-			}
-			warp, err := warp.LoadWarp(args[0])
-			if err != nil {
-				fmt.Println("Failed to read file", warp.Filename, "error:", err)
 				continue
 			}
-
+			
+			warpFilename := strings.TrimSpace(args[0])
+			warp, err := warp.LoadWarp(warpFilename)
+			if err != nil {
+				fmt.Printf("Failed to read warp file '%s': %v\n", warpFilename, err)
+				continue
+			}
+			
+			fmt.Printf("Downloading %s from %s...\n", warp.Filename, warp.Peer)
 			err = warp.Download()
 			if err != nil {
-				fmt.Println("Failed to download")
+				fmt.Println("Failed to download:", err)
 				continue
 			}
+			fmt.Println("Download completed successfully")
 		default:
 			fmt.Println("Unknown command")
 		}
@@ -73,25 +91,59 @@ func main() {
 }
 
 func sharer(){
-	listener, err := net.Listen("tcp", ADDR)
-	if err != nil {
-		fmt.Println("Failed to start listener")
-		return
-	}
-	defer listener.Close()
-	for {
-		peer, err := listener.Accept()
-		if err != nil {
-			fmt.Println("Failed to accept")
-			continue
-		}
-		request := make([]byte, 2048)
-		peer.Read(request)
+    listener, err := net.Listen("tcp", ADDR)
+    if err != nil {
+        fmt.Println("Failed to start listener")
+        return
+    }
+    defer listener.Close()
+    
+    fmt.Println("Sharer listening on", ADDR)
+    
+    for {
+        peer, err := listener.Accept()
+        if err != nil {
+            fmt.Println("Failed to accept")
+            continue
+        }
+        go handleConnection(peer)
+    }
+}
 
-		warp, err := warp.ParseWarp(string(request))
-		file, err := os.Open(warp.Filename)
-		buf := make([]byte, warp.Filesize)
-		file.Read(buf)
-		peer.Write([]byte(warp.Format() + string(buf)))
-	}
+func handleConnection(conn net.Conn) {
+    defer conn.Close()
+    
+    buf := make([]byte, 2048)
+    n, err := conn.Read(buf)
+    if err != nil {
+        fmt.Println("Failed to read request:", err)
+        return
+    }
+    
+    request := string(buf[:n])
+    warp, err := warp.ParseWarp(request)
+    if err != nil {
+        fmt.Println("Failed to parse warp:", err)
+        return
+    }
+    
+    file, err := os.Open(warp.Filename)
+    if err != nil {
+        fmt.Println("Failed to open file:", err)
+        return
+    }
+    defer file.Close()
+    
+    fileData := make([]byte, warp.Filesize)
+    _, err = file.Read(fileData)
+    if err != nil {
+        fmt.Println("Failed to read file:", err)
+        return
+    }
+    
+    response := string(fileData)
+    _, err = conn.Write([]byte(response))
+    if err != nil {
+        fmt.Println("Failed to send data:", err)
+    }
 }

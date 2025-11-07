@@ -37,6 +37,7 @@ func (w *Warp) LoadToFile (warpFilename string) error {
 	if err != nil {
 		return err
 	}
+	defer file.Close()
 	
 	content := w.Format()
 
@@ -70,49 +71,33 @@ func LoadWarp(path string) (Warp, error) {
 }
 
 func (w *Warp) Download() error {
-	conn, err := net.Dial("tcp", w.Peer)
-	if err != nil {
-		return err
-	}
+    conn, err := net.Dial("tcp", w.Peer)
+    if err != nil {
+        return err
+    }
+    defer conn.Close()
 
-	conn.Write([]byte(w.Format()))
+    conn.Write([]byte(w.Format()))
 
-	buf := make([]byte, BUFFSIZE)
+    fileData := make([]byte, w.Filesize)
+    var received int64 = 0
+    
+    for received < w.Filesize {
+        n, err := conn.Read(fileData[received:])
+        if err != nil {
+            return fmt.Errorf("failed to read file data: %v", err)
+        }
+        received += int64(n)
+    }
 
-	// File size parsing
-	n, err := conn.Read(buf)
-	if err != nil {
-		return err
-	}
-
-	tokens := strings.Split(string(buf[:n]), "\r\n")
-	Filesize, err := strconv.Atoi(tokens[0])
-
-	if err != nil {
-		return err
-	}
-
-	// File data parsing
-	filedata := make([]byte, Filesize)
-	var total int = 0
-
-	if len(tokens) == 2 {
-		filedata = append(filedata, []byte(tokens[1])...)
-	}
-
-	for total < Filesize {
-		n, err := conn.Read(buf)
-		if err != nil {
-			panic("Failed to read file data")
-		}
-		total += n
-		filedata = append(filedata, buf[:n]...)
-	}
-
-	file, err := os.Create(w.Filename)
-	file.Write(filedata)
-
-	return nil
+    file, err := os.Create(w.Filename)
+    if err != nil {
+        return err
+    }
+    defer file.Close()
+    
+    _, err = file.Write(fileData)
+    return err
 }
 
 func (w *Warp) Format() string {
@@ -129,22 +114,22 @@ func (w *Warp) Format() string {
 }
 
 func ParseWarp(content string) (Warp, error) {
-	tokens := strings.Split(content, SEPARATOR)
-	
-	if len(tokens) < 2 {
-		return Warp {}, fmt.Errorf("Invalid warp protocol (Not enoght token)")	
-	}
+    tokens := strings.Split(strings.TrimSpace(content), SEPARATOR)
+    
+    if len(tokens) < 3 {
+        return Warp{}, fmt.Errorf("invalid warp protocol (not enough tokens)")    
+    }
 
-	Filename := tokens[0]
-	var Filesize, err = strconv.ParseInt(tokens[1], 10, 64)
-	if err != nil {
-		return Warp {}, fmt.Errorf("Invalid warp protocol (invalid Filesize)")
-	}
-	Peer := tokens[2]
+    Filename := tokens[0]
+    Peer := tokens[1]
+    Filesize, err := strconv.ParseInt(tokens[2], 10, 64)
+    if err != nil {
+        return Warp{}, fmt.Errorf("invalid warp protocol (invalid Filesize)")
+    }
 
-	return Warp {
-		Filename: Filename,
-		Peer: Peer,
-		Filesize: Filesize,
-	}, nil
+    return Warp{
+        Filename: Filename,
+        Peer:     Peer,
+        Filesize: Filesize,
+    }, nil
 }
